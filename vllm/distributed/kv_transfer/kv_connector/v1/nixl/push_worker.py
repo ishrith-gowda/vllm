@@ -36,6 +36,7 @@ import queue
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Sequence
 from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any
 
@@ -619,6 +620,9 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
             local_block_ids=logical_local,
             local_physical_block_ids=physical_local,
             tp_size=self.world_size,
+            local_num_computed_blocks=tuple(
+                registration_data.get("local_num_computed_blocks", ())
+            ),
             remote=RemoteMeta(
                 block_ids=logical_remote,
                 host="",
@@ -703,6 +707,7 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
                 dst_engine_id=engine_id,
                 remote_request_id=meta.remote.request_id,
                 stage=stage,
+                decode_computed_blocks=meta.local_num_computed_blocks,
             )
             if handle is not None:
                 handles.append(handle)
@@ -724,6 +729,7 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
         request_id: str,
         remote_request_id: str,
         stage: _RemoteStage,
+        decode_computed_blocks: Sequence[int] | None = None,
     ) -> int | None:
         """Post a WRITE point-to-point xfer request.
 
@@ -753,6 +759,7 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
             prefill_block_ids=local_block_ids,
             decode_physical_per_logical=remote_info.remote_physical_blocks_per_logical,
             prefill_physical_per_logical=self._physical_blocks_per_logical_kv_block,
+            decode_computed_blocks=decode_computed_blocks,
         )
 
         local_block_ids = list(local_block_ids)

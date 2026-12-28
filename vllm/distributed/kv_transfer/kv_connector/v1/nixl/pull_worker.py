@@ -290,6 +290,12 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                     remote_info.remote_physical_blocks_per_logical
                 ),
                 prefill_group_ids=remote_group_ids,
+                decode_computed_blocks=[
+                    meta.local_num_computed_blocks[g]
+                    for g in self.kv_cache_config.transfer_group_ids
+                ]
+                if meta.local_num_computed_blocks
+                else None,
             )
             reads = {
                 rank: (

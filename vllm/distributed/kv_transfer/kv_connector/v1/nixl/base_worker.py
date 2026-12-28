@@ -3007,6 +3007,7 @@ class NixlBaseConnectorWorker:
         decode_physical_per_logical: int,
         prefill_physical_per_logical: int,
         prefill_group_ids: Sequence[int] | None = None,
+        decode_computed_blocks: Sequence[int] | None = None,
     ) -> tuple[BlockIds, BlockIds]:
         """Trim block ID lists so only the uncomputed suffix is transferred.
 
@@ -3021,6 +3022,10 @@ class NixlBaseConnectorWorker:
 
         For non-Mamba models: end-trim `prefill` to match `decode` count, so
         already-cached prefix blocks are skipped in the transfer.
+        `decode_computed_blocks` holds the logical blocks of each decode group's
+        prefix-cache hit. Prefill blocks past that hit plus `decode` are
+        dropped first: a decoder with a deeper MTP backoff loads fewer trailing
+        blocks than the prefiller computed.
 
         For Mamba hybrid: SSM groups pair state slots by position and FA
         groups end-trim to the uncomputed suffix when physical-per-logical
@@ -3040,6 +3045,14 @@ class NixlBaseConnectorWorker:
         if not self._has_mamba:
             for i, prefill_group in enumerate(prefill_block_ids):
                 num_decode_blocks = len(decode_block_ids[i])
+                if decode_computed_blocks:
+                    num_cached_blocks = (
+                        decode_computed_blocks[i] * decode_physical_per_logical
+                    )
+                    prefill_group = prefill_group[
+                        : num_cached_blocks + num_decode_blocks
+                    ]
+                    prefill_block_ids[i] = prefill_group
                 assert num_decode_blocks <= len(prefill_group)
                 if num_decode_blocks < len(prefill_group):
                     prefill_block_ids[i] = prefill_group[-num_decode_blocks:]

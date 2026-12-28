@@ -147,6 +147,9 @@ class _BlocksMock:
     def get_unhashed_block_ids_all_groups(self) -> tuple[list[int], ...]:
         return self._block_ids
 
+    def get_num_hashed_blocks_per_group(self) -> tuple[int, ...]:
+        return (0,) * len(self._block_ids)
+
 
 def _stub_sw_clipping(scheduler) -> None:
     """Make `get_exchange_clipped_blocks` a passthrough so tests don't
@@ -2004,6 +2007,32 @@ class TestPushPrefixCaching:
         local, remote = self._written_block_ids(w)
         assert local == [10, 11, 12]
         assert remote == [500, 501, 502]
+
+    @pytest.mark.parametrize(
+        "computed, decode_blocks, expected",
+        [
+            (0, [500, 501], [10, 11]),
+            (1, [500], [11]),
+        ],
+    )
+    def test_deeper_decode_backoff_drops_trailing_producer_blocks(
+        self,
+        computed: int,
+        decode_blocks: list[int],
+        expected: list[int],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """D loads fewer trailing blocks than P computed (deeper MTP). Those
+        must be dropped from the back, not mistaken for a prefix-cache hit."""
+        w, _ = self._worker_driving_xfer(monkeypatch=monkeypatch)
+        reg = _registration_data("req-mtp", local_block_ids=(decode_blocks,))
+        reg["local_num_computed_blocks"] = [computed]
+
+        NixlPushConnectorWorker._start_push_kv(w, "req-mtp", ([10, 11, 12],), reg)
+
+        local, remote = self._written_block_ids(w)
+        assert local == expected
+        assert remote == decode_blocks
 
     @pytest.mark.parametrize("groups_match", [False, True])
     def test_push_requires_each_layer_in_the_same_cache_group(
