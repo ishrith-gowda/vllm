@@ -1031,6 +1031,12 @@ class NixlBaseConnectorWorker:
             get_representative_spec_type(g) for g in global_transfer_groups
         )
         self._group_dcp_sharded = tuple(g.dcp_sharded for g in global_transfer_groups)
+        # Only full attention keeps every block, so only there does a prefix-hit
+        # count give the position of the blocks after it.
+        self._group_is_full_attention = tuple(
+            issubclass(g.manager_cls, FullAttentionManager)
+            for g in global_transfer_groups
+        )
         # MLA drafts running at DCP=1 under a DCP target: a DCP peer holds
         # them in full on every rank.
         self._dcp_replicated_groups = get_dcp_replicated_group_ids(
@@ -3023,10 +3029,10 @@ class NixlBaseConnectorWorker:
         For non-Mamba models: end-trim `prefill` to match `decode` count, so
         already-cached prefix blocks are skipped in the transfer.
         `decode_computed_blocks` holds the logical blocks of each decode group's
-        prefix-cache hit. Prefill blocks past that hit plus `decode` are
-        dropped first: a decoder with a deeper MTP backoff loads fewer trailing
-        blocks than the prefiller computed. Sliding-window lists clipped to the
-        window have lost their position, so this does not realign them.
+        prefix-cache hit. In full-attention groups, prefill blocks past that hit
+        plus `decode` are dropped first: a decoder with a deeper MTP backoff
+        loads fewer trailing blocks than the prefiller computed. Other groups
+        skip or clip blocks, so their lists are not realigned.
 
         For Mamba hybrid: SSM groups pair state slots by position and FA
         groups end-trim to the uncomputed suffix when physical-per-logical
@@ -3046,7 +3052,7 @@ class NixlBaseConnectorWorker:
         if not self._has_mamba:
             for i, prefill_group in enumerate(prefill_block_ids):
                 num_decode_blocks = len(decode_block_ids[i])
-                if decode_computed_blocks:
+                if decode_computed_blocks and self._group_is_full_attention[i]:
                     num_cached_blocks = (
                         decode_computed_blocks[i] * decode_physical_per_logical
                     )

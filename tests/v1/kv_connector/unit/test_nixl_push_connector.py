@@ -1975,6 +1975,7 @@ class TestPushPrefixCaching:
         w.nixl_wrapper.make_prepped_xfer.return_value = 7
         monkeypatch.setattr(w, "_ensure_handshake", lambda *a, **k: None)
         monkeypatch.setattr(w, "_logical_to_kernel_block_ids", lambda x, ratio: x)
+        w._group_is_full_attention = (True,)
         return w, engine_id
 
     @staticmethod

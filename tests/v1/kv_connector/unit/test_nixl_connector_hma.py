@@ -15,19 +15,24 @@ import pytest
 import torch
 
 from tests.v1.attention.utils import MockMambaBuilder
-from tests.v1.core.utils import uniform_spec
+from tests.v1.core.utils import create_requests, uniform_spec
 from tests.v1.kv_connector.unit.utils import (
     KVCacheGroupSpec,
     assert_kv_cache_empty,
 )
 from vllm import LLM, SamplingParams
 from vllm.config import KVTransferConfig, set_current_vllm_config
+from vllm.distributed.kv_transfer.kv_connector.utils import (
+    sliding_window_transfer_blocks,
+)
 from vllm.distributed.kv_transfer.kv_connector.v1.nixl import base_worker as bw
 from vllm.distributed.kv_transfer.kv_connector.v1.nixl.base_worker import _LocalDescs
 from vllm.distributed.kv_transfer.kv_connector.v1.nixl.worker import (
     NixlConnectorWorker,
 )
+from vllm.v1.core.kv_cache_manager import KVCacheManager
 from vllm.v1.core.single_type_kv_cache_manager import (
+    ChunkedLocalAttentionManager,
     FullAttentionManager,
     SlidingWindowManager,
 )
@@ -129,6 +134,7 @@ def region_pull_worker():
     worker._group_spec_types = (MLAAttentionSpec, MLAAttentionSpec)
     worker._group_dcp_sharded = (True, True)
     worker._dcp_replicated_groups = set()
+    worker._group_is_full_attention = (True, True)
     worker.region_group_ids = [0, 1]
     stage = remote_stage(worker, "P")
     # The peer puts both regions in cache group 0; local groups are [0, 1].
@@ -2038,3 +2044,58 @@ def test_logical_to_kernel_block_ids_expands_each_group_by_its_pages():
         [0, 1, 2, 6, 7, 8],
         [3],
     ]
+
+
+@pytest.mark.cpu_test
+@pytest.mark.parametrize("attention", ["sliding_window", "chunked_local"])
+def test_prefix_hit_count_ignored_where_blocks_are_skipped(attention):
+    """Out-of-window blocks are null and uncounted, so the count does not give
+    a position there; the lists stay end-trimmed."""
+    group = make_kv_cache_group(
+        ["layer"],
+        AttentionSpec(block_size=16, num_kv_heads=4, head_size=16, dtype=torch.float16),
+        ChunkedLocalAttentionManager,
+        ChunkedLocalAttentionManager.config(attention_chunk_size=64),
+    )
+    config = make_kv_cache_config(16, num_blocks=200, swa_enabled=True, sw_size=16)
+    if attention == "chunked_local":
+        config.kv_cache_groups[0] = group
+    index = 1 if attention == "sliding_window" else 0
+    num_tokens = 112 if attention == "sliding_window" else 200
+
+    def allocate(**kwargs):
+        manager = KVCacheManager(
+            config,
+            max_model_len=4096,
+            hash_block_size=16,
+            scheduler_block_size=16,
+            enable_caching=True,
+        )
+        request = create_requests(1, num_tokens=num_tokens, block_size=16)[0]
+        manager.allocate_slots(request, **kwargs)
+        return manager.get_blocks(request.request_id)
+
+    prefill = allocate(num_new_tokens=num_tokens)
+    decode = allocate(
+        num_new_tokens=0,
+        num_external_computed_tokens=num_tokens,
+        delay_cache_blocks=True,
+    )
+    prefill_ids = [block.block_id for block in prefill.blocks[index]]
+    if n_sw := sliding_window_transfer_blocks(config.transfer_groups[index]):
+        prefill_ids = prefill_ids[-n_sw:]
+    decode_ids = decode.get_unhashed_block_ids_all_groups()[index]
+    decode_ids = decode_ids[-len(prefill_ids) :]
+
+    worker = object.__new__(NixlConnectorWorker)
+    worker._has_mamba = False
+    worker._group_is_full_attention = (False,)
+    _, read = worker._apply_prefix_caching(
+        [decode_ids],
+        [prefill_ids],
+        1,
+        1,
+        decode_computed_blocks=[decode.get_num_hashed_blocks_per_group()[index]],
+    )
+
+    assert read[0] == prefill_ids[-len(decode_ids) :]
