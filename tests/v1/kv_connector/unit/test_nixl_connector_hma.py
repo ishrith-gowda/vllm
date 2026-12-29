@@ -161,6 +161,54 @@ def region_pull_worker():
 
 
 @pytest.mark.cpu_test
+@pytest.mark.parametrize("cached", [0, 1])
+def test_pull_drops_trailing_prefill_blocks_of_a_shorter_load(
+    region_pull_worker, cached
+):
+    """A decoder with a deeper MTP backoff loads fewer blocks than P holds;
+    the extra ones are at the end, past D's prefix hit and load."""
+    from vllm.distributed.kv_transfer.kv_connector.v1.nixl.metadata import (
+        NixlConnectorMetadata,
+    )
+
+    worker = region_pull_worker
+    worker._physical_blocks_per_logical_kv_block = 1
+    worker._physical_blocks_per_group = [1] * 2
+    worker._remote_physical_blocks_per_group = {"P": [1]}
+    worker.transfer_topo.get_engine_info.return_value = SimpleNamespace(
+        remote_tp_size=4,
+        remote_dcp_size=1,
+        remote_block_size=64,
+        remote_physical_blocks_per_logical=1,
+    )
+    # D covers 3 blocks (cached + loaded), P holds 4.
+    local = [list(range(30 + cached, 33)), list(range(40 + cached, 43))]
+    metadata = NixlConnectorMetadata()
+    metadata.add_new_req_to_recv(
+        request_id="request",
+        local_block_ids=local,
+        local_num_computed_blocks=(0, cached, cached),
+        awaiting_kvs=True,
+        kv_transfer_params={
+            "remote_engine_id": "P",
+            "remote_request_id": "request-P",
+            "remote_host": "localhost",
+            "remote_port": 1,
+            "remote_num_tokens": 193,
+            "remote_block_ids": [[10, 11, 12, 13]],
+        },
+    )
+    meta = metadata.reqs_to_recv["request"]
+    meta.local_physical_block_ids = local
+    worker._read_blocks_for_req("request", meta)
+    read = worker._read_blocks_mixed.call_args.kwargs
+    remote = list(range(10 + cached, 13))
+    assert read["remote_block_descs_ids"].tolist() == (
+        remote + [100 + block for block in remote]
+    )
+
+
+@pytest.mark.cpu_test
 @pytest.mark.parametrize("local_ratio,remote_ratio", [(1, 2), (2, 1), (2, 2)])
 @pytest.mark.parametrize("num_tokens", [160, 224])
 @pytest.mark.parametrize("cached", [0, 1])

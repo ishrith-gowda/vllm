@@ -3025,7 +3025,8 @@ class NixlBaseConnectorWorker:
         `decode_computed_blocks` holds the logical blocks of each decode group's
         prefix-cache hit. Prefill blocks past that hit plus `decode` are
         dropped first: a decoder with a deeper MTP backoff loads fewer trailing
-        blocks than the prefiller computed.
+        blocks than the prefiller computed. Sliding-window lists clipped to the
+        window have lost their position, so this does not realign them.
 
         For Mamba hybrid: SSM groups pair state slots by position and FA
         groups end-trim to the uncomputed suffix when physical-per-logical

@@ -141,14 +141,17 @@ def _make_request(
 class _BlocksMock:
     """Minimal stand-in for `KVCacheBlocks` used in update_state_after_alloc."""
 
-    def __init__(self, block_ids: tuple[list[int], ...]):
+    def __init__(
+        self, block_ids: tuple[list[int], ...], num_hashed: tuple[int, ...] = ()
+    ):
         self._block_ids = block_ids
+        self._num_hashed = num_hashed or (0,) * len(block_ids)
 
     def get_unhashed_block_ids_all_groups(self) -> tuple[list[int], ...]:
         return self._block_ids
 
     def get_num_hashed_blocks_per_group(self) -> tuple[int, ...]:
-        return (0,) * len(self._block_ids)
+        return self._num_hashed
 
 
 def _stub_sw_clipping(scheduler) -> None:
@@ -188,11 +191,14 @@ class TestPushScheduler:
         _stub_sw_clipping(sched)
 
         request = _make_request(request_id="req-d-1")
-        blocks = _BlocksMock(block_ids=([10, 11, 12],))
+        blocks = _BlocksMock(block_ids=([10, 11, 12],), num_hashed=(2,))
 
         sched.update_state_after_alloc(request, blocks, num_external_tokens=48)
 
         assert request.request_id in sched._push_pending_registrations
+        # P needs D's prefix hit to tell it apart from a shorter D load.
+        reg = sched._push_pending_registrations[request.request_id]
+        assert reg["local_num_computed_blocks"] == [2]
         reg = sched._push_pending_registrations[request.request_id]
         # ``request_id`` is D's own vLLM request id; plus our own (D) coords.
         assert reg["request_id"] == request.request_id
