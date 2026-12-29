@@ -2099,3 +2099,32 @@ def test_prefix_hit_count_ignored_where_blocks_are_skipped(attention):
     )
 
     assert read[0] == prefill_ids[-len(decode_ids) :]
+
+
+@pytest.mark.cpu_test
+def test_worker_marks_full_attention_groups():
+    """Prefix-hit counts are only applied to the groups marked here."""
+    fake_backend = MagicMock()
+    fake_backend.full_cls_name.return_value = "fake.FLASH_ATTN"
+    fake_backend.get_supported_kernel_block_sizes.return_value = [16]
+    fake_platform = MagicMock()
+    fake_platform.device_type = "cuda"
+    fake_platform.get_nixl_memory_type.return_value = "VRAM"
+    vllm_config = create_vllm_config(block_size=16)
+    vllm_config.scheduler_config.disable_hybrid_kv_cache_manager = False
+    vllm_config.kv_transfer_config.kv_buffer_device = "cuda"
+    with (
+        patch.object(bw, "NixlWrapper"),
+        patch.object(bw, "get_tensor_model_parallel_rank", return_value=0),
+        patch.object(bw, "get_tensor_model_parallel_world_size", return_value=1),
+        patch.object(bw, "get_current_attn_backends", return_value=[fake_backend]),
+        patch.object(bw, "current_platform", fake_platform),
+        set_current_vllm_config(vllm_config),
+    ):
+        worker = NixlConnectorWorker(
+            vllm_config,
+            "test-engine",
+            make_kv_cache_config(block_size=16, swa_enabled=True),
+        )
+
+    assert worker._group_is_full_attention == (True, False)
